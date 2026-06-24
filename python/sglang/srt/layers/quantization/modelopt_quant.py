@@ -626,11 +626,16 @@ class ModelOptMixedPrecisionConfig(ModelOptQuantConfig):
         quantized_layers: Dict[str, Dict[str, Any]],
         fp8_config: ModelOptFp8Config,
         nvfp4_config: ModelOptFp4Config,
+        mxfp8_config: "Fp8Config",
     ) -> None:
         super().__init__(kv_cache_quant_algo, exclude_modules, packed_modules_mapping)
         self.quantized_layers = quantized_layers
         self.fp8_config = fp8_config
         self.nvfp4_config = nvfp4_config
+        # MXFP8 layers (e4m3fn weight + UE8M0 weight_scale_inv, block [1, 32])
+        # reuse SGLang's native MXFP8 path; the modelopt mixed checkpoint shares
+        # the same on-disk tensor naming as the native MiniMax MXFP8 format.
+        self.mxfp8_config = mxfp8_config
 
     @classmethod
     def override_quantization_method(cls, hf_quant_config, user_quant):
@@ -714,6 +719,16 @@ class ModelOptMixedPrecisionConfig(ModelOptQuantConfig):
             packed_modules_mapping=packed_modules_mapping,
             group_size=group_size,
         )
+        # Native SGLang MXFP8 config (use_mxfp8 -> weight_block_size [1, 32]).
+        # Used for MIXED_PRECISION layers tagged quant_algo == "MXFP8".
+        from sglang.srt.layers.quantization.fp8 import Fp8Config
+
+        mxfp8_config = Fp8Config(
+            is_checkpoint_fp8_serialized=True,
+            activation_scheme="dynamic",
+            use_mxfp8=True,
+            packed_modules_mapping=packed_modules_mapping,
+        )
 
         return cls(
             kv_cache_quant_algo=kv_cache_quant_algo,
@@ -722,6 +737,7 @@ class ModelOptMixedPrecisionConfig(ModelOptQuantConfig):
             quantized_layers=quantized_layers,
             fp8_config=fp8_config,
             nvfp4_config=nvfp4_config,
+            mxfp8_config=mxfp8_config,
         )
 
     def apply_weight_name_mapper(self, hf_to_sglang_mapper: WeightsMapper):
@@ -763,6 +779,10 @@ class ModelOptMixedPrecisionConfig(ModelOptQuantConfig):
     ) -> Optional[QuantizeMethodBase]:
         from sglang.srt.layers.linear import LinearBase
         from sglang.srt.layers.moe.fused_moe_triton import FusedMoE
+        from sglang.srt.layers.quantization.fp8 import (
+            Fp8LinearMethod,
+            Fp8MoEMethod,
+        )
 
         quant_algo = self._resolve_quant_algo(prefix)
 
@@ -775,6 +795,8 @@ class ModelOptMixedPrecisionConfig(ModelOptQuantConfig):
                 return ModelOptFp8LinearMethod(self.fp8_config)
             if quant_algo == "NVFP4":
                 return ModelOptFp4LinearMethod(self.nvfp4_config)
+            if quant_algo == "MXFP8":
+                return Fp8LinearMethod(self.mxfp8_config)
             return UnquantizedLinearMethod()
 
         if self.kv_cache_quant_algo and isinstance(layer, RadixAttention):
@@ -787,6 +809,8 @@ class ModelOptMixedPrecisionConfig(ModelOptQuantConfig):
                 return ModelOptFp8MoEMethod(self.fp8_config)
             if quant_algo == "NVFP4":
                 return ModelOptNvFp4FusedMoEMethod(self.nvfp4_config)
+            if quant_algo == "MXFP8":
+                return Fp8MoEMethod(self.mxfp8_config)
             return None
 
         return None
