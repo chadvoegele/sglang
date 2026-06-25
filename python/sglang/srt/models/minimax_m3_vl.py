@@ -17,6 +17,7 @@ from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils import PPMissingLayer
 from sglang.srt.layers.utils.common import get_layer_id
 from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
+from sglang.srt.models.utils import WeightsMapper
 from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
     general_mm_embed_routine,
@@ -63,6 +64,22 @@ class MiniMaxM3SparseForConditionalGeneration(nn.Module):
     checkpoint that omits ``sparse_attention_config`` will produce a pure-dense
     model.
     """
+
+    # Fused projections — read by the model loader and propagated to the quant
+    # config so per-layer (e.g. ModelOpt MIXED_PRECISION) algo resolution can
+    # unfuse qkv_proj / gate_up_proj / index_qkv_proj.
+    packed_modules_mapping = {
+        "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+        "gate_up_proj": ["gate_proj", "up_proj"],
+        "index_qkv_proj": ["index_q_proj", "index_k_proj", "index_v_proj"],
+    }
+    # ModelOpt mixed checkpoints tag MoE experts as "block_sparse_moe"; this
+    # model uses "mlp". The loader applies this to the quant config's per-layer
+    # map so FusedMoE prefixes ("...mlp.experts") resolve. (load_weights remaps
+    # the weight tensors themselves inline.)
+    hf_to_sglang_mapper = WeightsMapper(
+        orig_to_new_substr={"block_sparse_moe": "mlp"}
+    )
 
     def __init__(
         self,
