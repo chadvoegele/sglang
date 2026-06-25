@@ -2117,17 +2117,35 @@ class ModelOptNvFp4FusedMoEMethod(FusedMoEMethodBase):
             (1 / w2_input_scale).to(torch.float32),
         )
 
-        swiglu_limit = layer.moe_runner_config.swiglu_limit
-        if (
-            swiglu_limit is not None
-            and layer.moe_runner_config.is_gated
-            and self.enable_flashinfer_trtllm_moe
-        ):
-            copy_or_rebind_param(
-                layer,
-                "gemm1_clamp_limit",
-                (swiglu_limit / layer.g1_alphas).to(torch.float32),
+        mrc = layer.moe_runner_config
+        if mrc.is_gated and self.enable_flashinfer_trtllm_moe:
+            # Models set the clamp via either gemm1_clamp_limit (M3, GPT-OSS) or
+            # the legacy swiglu_limit field; prefer the former, fall back.
+            clamp_limit = (
+                mrc.gemm1_clamp_limit
+                if mrc.gemm1_clamp_limit is not None
+                else mrc.swiglu_limit
             )
+            if clamp_limit is not None:
+                copy_or_rebind_param(
+                    layer,
+                    "gemm1_clamp_limit",
+                    (clamp_limit / layer.g1_alphas).to(torch.float32),
+                )
+            if mrc.gemm1_beta is not None:
+                copy_or_rebind_param(
+                    layer,
+                    "gemm1_beta",
+                    (mrc.gemm1_beta / layer.g1_alphas).to(torch.float32),
+                )
+            if mrc.gemm1_alpha is not None:
+                copy_or_rebind_param(
+                    layer,
+                    "gemm1_alpha",
+                    torch.full_like(
+                        layer.g1_alphas, mrc.gemm1_alpha, dtype=torch.float32
+                    ),
+                )
 
         # TODO: for flashinfer always do MOE_NVFP4_DISPATCH
         layer.dispatcher.set_quant_config(
@@ -2415,6 +2433,8 @@ class ModelOptNvFp4FusedMoEMethod(FusedMoEMethodBase):
             )
 
             gemm1_clamp = getattr(layer, "gemm1_clamp_limit", None)
+            gemm1_alpha = getattr(layer, "gemm1_alpha", None)
+            gemm1_beta = getattr(layer, "gemm1_beta", None)
             quant_info = FlashInferTrtllmFp4MoeQuantInfo(
                 w13_weight=layer.w13_weight.data,
                 w2_weight=layer.w2_weight.data,
@@ -2431,6 +2451,8 @@ class ModelOptNvFp4FusedMoEMethod(FusedMoEMethodBase):
                 routing_method_type=routing_method_type,
                 use_per_token_activation=self.quant_config.use_per_token_activation,
                 gemm1_clamp_limit=gemm1_clamp.data if gemm1_clamp is not None else None,
+                gemm1_alpha=gemm1_alpha.data if gemm1_alpha is not None else None,
+                gemm1_beta=gemm1_beta.data if gemm1_beta is not None else None,
             )
 
             return self.runner.run(dispatch_output, quant_info)

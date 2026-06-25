@@ -356,6 +356,9 @@ class MiniMaxM3MoE(nn.Module):
             activation="silu",
             is_gated=True,
             gemm1_alpha=config.swiglu_alpha,
+            # The reference swiglu is gate*sigmoid(alpha*gate)*(up + 1), so the
+            # up-bias beta is 1.0 (matches swiglu_no_interleaved_with_alpha_and_limit).
+            gemm1_beta=getattr(config, "swiglu_beta", 1.0),
             gemm1_clamp_limit=config.swiglu_limit,
             prefix=add_prefix("experts", prefix),
             interleaved=False,
