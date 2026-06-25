@@ -830,6 +830,11 @@ COPY --from=framework_final /usr/src/gdrdrv-2.5.1 /usr/src/gdrdrv-2.5.1
 # Fix DeepEP IBGDA symlink in runtime
 RUN ln -sf /usr/lib/$(uname -m)-linux-gnu/libmlx5.so.1 /usr/lib/$(uname -m)-linux-gnu/libmlx5.so
 
+# Pin FA4 to the version the official MiniMax-M3 image ships (b15 has a cute/
+# cutlass-dsl kernel bug -> cudaErrorIllegalAddress in attention; b16 fixes it).
+# Also install distro (runtime dep of the openai pkg) which .[all] omits here.
+RUN python3 -m pip install --no-deps flash-attn-4==4.0.0b16 distro
+
 # MiniMax Sparse Attention (MSA) kernel for MiniMax-M3 sparse attention
 # (package: fmha_sm100). Source: github.com/MiniMax-AI/MSA (MIT). Editable
 # install; the CUDA kernels JIT-compile at first use. Patch the JIT cache to be

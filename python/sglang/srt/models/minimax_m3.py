@@ -361,7 +361,7 @@ class MiniMaxM3MoE(nn.Module):
             gemm1_beta=getattr(config, "swiglu_beta", 1.0),
             gemm1_clamp_limit=config.swiglu_limit,
             prefix=add_prefix("experts", prefix),
-            interleaved=False,
+            gate_up_interleaved=False,
         )
         # use sigmoid_topk, instead of grouped_topk
         self.topk = TopK(
