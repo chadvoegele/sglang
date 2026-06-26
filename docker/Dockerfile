@@ -830,32 +830,6 @@ COPY --from=framework_final /usr/src/gdrdrv-2.5.1 /usr/src/gdrdrv-2.5.1
 # Fix DeepEP IBGDA symlink in runtime
 RUN ln -sf /usr/lib/$(uname -m)-linux-gnu/libmlx5.so.1 /usr/lib/$(uname -m)-linux-gnu/libmlx5.so
 
-# Pin FA4 to the version the official MiniMax-M3 image ships (b15 has a cute/
-# cutlass-dsl kernel bug -> cudaErrorIllegalAddress in attention; b16 fixes it).
-# Also install distro (runtime dep of the openai pkg) which .[all] omits here.
-RUN python3 -m pip install --no-deps flash-attn-4==4.0.0b16 distro
-
-# MiniMax Sparse Attention (MSA) kernel for MiniMax-M3 sparse attention
-# (package: fmha_sm100). Source: github.com/MiniMax-AI/MSA (MIT). Editable
-# install; the CUDA kernels JIT-compile at first use. Patch the JIT cache to be
-# per-process so TP>1 serving doesn't hit the concurrent-compile race
-# ("Module has no function run_.../plan").
-ARG MSA_COMMIT=main
-RUN git clone --recursive https://github.com/MiniMax-AI/MSA.git /opt/MSA \
-    && cd /opt/MSA \
-    && git checkout "${MSA_COMMIT}" && git submodule update --init --recursive \
-    && pip install --no-build-isolation -e . \
-    && python3 - <<'PY'
-import fmha_sm100.jit as j
-p = j.__file__
-s = open(p).read()
-old = "CACHE_BASE = _compute_cache_base()\n"
-new = 'CACHE_BASE = _compute_cache_base() / ("proc_%d" % os.getpid())\n'
-assert s.count(old) == 1, f"unexpected CACHE_BASE count: {s.count(old)}"
-open(p, "w").write(s.replace(old, new))
-print("MSA per-process JIT cache patched at", p)
-PY
-
 WORKDIR /sgl-workspace/sglang
 
 # Keep build provenance at the end so metadata changes do not invalidate build layers.

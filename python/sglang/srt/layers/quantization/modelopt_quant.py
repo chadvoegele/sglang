@@ -632,9 +632,7 @@ class ModelOptMixedPrecisionConfig(ModelOptQuantConfig):
         self.quantized_layers = quantized_layers
         self.fp8_config = fp8_config
         self.nvfp4_config = nvfp4_config
-        # MXFP8 layers (e4m3fn weight + UE8M0 weight_scale_inv, block [1, 32])
-        # reuse SGLang's native MXFP8 path; the modelopt mixed checkpoint shares
-        # the same on-disk tensor naming as the native MiniMax MXFP8 format.
+        # MXFP8 layers reuse SGLang's native MXFP8 path (same on-disk tensor naming).
         self.mxfp8_config = mxfp8_config
 
     @classmethod
@@ -719,8 +717,6 @@ class ModelOptMixedPrecisionConfig(ModelOptQuantConfig):
             packed_modules_mapping=packed_modules_mapping,
             group_size=group_size,
         )
-        # Native SGLang MXFP8 config (use_mxfp8 -> weight_block_size [1, 32]).
-        # Used for MIXED_PRECISION layers tagged quant_algo == "MXFP8".
         from sglang.srt.layers.quantization.fp8 import Fp8Config
 
         mxfp8_config = Fp8Config(
@@ -2119,8 +2115,6 @@ class ModelOptNvFp4FusedMoEMethod(FusedMoEMethodBase):
 
         mrc = layer.moe_runner_config
         if mrc.is_gated and self.enable_flashinfer_trtllm_moe:
-            # Models set the clamp via either gemm1_clamp_limit (M3, GPT-OSS) or
-            # the legacy swiglu_limit field; prefer the former, fall back.
             clamp_limit = (
                 mrc.gemm1_clamp_limit
                 if mrc.gemm1_clamp_limit is not None

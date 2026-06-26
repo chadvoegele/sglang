@@ -356,19 +356,11 @@ class MiniMaxM3MoE(nn.Module):
             activation="silu",
             is_gated=True,
             gemm1_alpha=config.swiglu_alpha,
-            # The reference swiglu is gate*sigmoid(alpha*gate)*(up + 1), so the
-            # up-bias beta is 1.0 (matches swiglu_no_interleaved_with_alpha_and_limit).
             gemm1_beta=getattr(config, "swiglu_beta", 1.0),
             gemm1_clamp_limit=config.swiglu_limit,
             prefix=add_prefix("experts", prefix),
             gate_up_interleaved=False,
-            # M3 router is sigmoid-scored with an e_score_correction_bias
-            # (config.scoring_func="sigmoid", use_routing_bias=True) plus renormalize
-            # and routed_scaling_factor. Without an explicit routing_method_type the
-            # FlashInfer TRTLLM MoE runner falls back to RoutingMethodType.Default
-            # (softmax->topk), which ignores both the sigmoid scoring and the bias and
-            # selects the wrong experts (coherent-but-wrong output). MiniMax2 is
-            # Sigmoid+Bias->TopK->ScaledSumNormalize, matching the reference.
+            # M3's sigmoid+bias router; without this the TRTLLM MoE defaults to softmax routing and picks wrong experts.
             routing_method_type=RoutingMethodType.MiniMax2,
         )
         # use sigmoid_topk, instead of grouped_topk
@@ -1612,18 +1604,13 @@ class MiniMaxM3SparseForCausalLM(nn.Module):
     that omits ``sparse_attention_config`` will produce a pure-dense model.
     """
 
-    # Fused projections — read by the model loader and propagated to the quant
-    # config so per-layer (e.g. ModelOpt MIXED_PRECISION) algo resolution can
-    # unfuse qkv_proj / gate_up_proj / index_qkv_proj.
+    # Fused projections, propagated to the quant config so per-layer algo resolution can unfuse them.
     packed_modules_mapping = {
         "qkv_proj": ["q_proj", "k_proj", "v_proj"],
         "gate_up_proj": ["gate_proj", "up_proj"],
         "index_qkv_proj": ["index_q_proj", "index_k_proj", "index_v_proj"],
     }
-    # ModelOpt mixed checkpoints tag MoE experts as "block_sparse_moe"; this
-    # model uses "mlp". The loader applies this to the quant config's per-layer
-    # map so FusedMoE prefixes ("...mlp.experts") resolve. (load_weights remaps
-    # the weight tensors themselves inline.)
+    # ModelOpt mixed tags experts "block_sparse_moe"; this model uses "mlp" — remap so FusedMoE prefixes resolve.
     hf_to_sglang_mapper = WeightsMapper(
         orig_to_new_substr={"block_sparse_moe": "mlp"}
     )

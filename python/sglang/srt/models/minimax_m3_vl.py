@@ -65,18 +65,13 @@ class MiniMaxM3SparseForConditionalGeneration(nn.Module):
     model.
     """
 
-    # Fused projections — read by the model loader and propagated to the quant
-    # config so per-layer (e.g. ModelOpt MIXED_PRECISION) algo resolution can
-    # unfuse qkv_proj / gate_up_proj / index_qkv_proj.
+    # Fused projections, propagated to the quant config so per-layer algo resolution can unfuse them.
     packed_modules_mapping = {
         "qkv_proj": ["q_proj", "k_proj", "v_proj"],
         "gate_up_proj": ["gate_proj", "up_proj"],
         "index_qkv_proj": ["index_q_proj", "index_k_proj", "index_v_proj"],
     }
-    # ModelOpt mixed checkpoints tag MoE experts as "block_sparse_moe"; this
-    # model uses "mlp". The loader applies this to the quant config's per-layer
-    # map so FusedMoE prefixes ("...mlp.experts") resolve. (load_weights remaps
-    # the weight tensors themselves inline.)
+    # ModelOpt mixed tags experts "block_sparse_moe"; this model uses "mlp" — remap so FusedMoE prefixes resolve.
     hf_to_sglang_mapper = WeightsMapper(
         orig_to_new_substr={"block_sparse_moe": "mlp"}
     )
