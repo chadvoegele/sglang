@@ -61,7 +61,7 @@ from sglang.srt.layers.logits_processor import LogitsProcessor
 from sglang.srt.layers.moe.ep_moe.layer import get_moe_impl_class
 from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
 from sglang.srt.layers.moe.topk import TopK
-from sglang.srt.layers.moe.utils import get_moe_a2a_backend
+from sglang.srt.layers.moe.utils import RoutingMethodType, get_moe_a2a_backend
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.layers.rotary_embedding import get_rope
@@ -362,6 +362,14 @@ class MiniMaxM3MoE(nn.Module):
             gemm1_clamp_limit=config.swiglu_limit,
             prefix=add_prefix("experts", prefix),
             gate_up_interleaved=False,
+            # M3 router is sigmoid-scored with an e_score_correction_bias
+            # (config.scoring_func="sigmoid", use_routing_bias=True) plus renormalize
+            # and routed_scaling_factor. Without an explicit routing_method_type the
+            # FlashInfer TRTLLM MoE runner falls back to RoutingMethodType.Default
+            # (softmax->topk), which ignores both the sigmoid scoring and the bias and
+            # selects the wrong experts (coherent-but-wrong output). MiniMax2 is
+            # Sigmoid+Bias->TopK->ScaledSumNormalize, matching the reference.
+            routing_method_type=RoutingMethodType.MiniMax2,
         )
         # use sigmoid_topk, instead of grouped_topk
         self.topk = TopK(
