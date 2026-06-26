@@ -17,6 +17,7 @@ from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils import PPMissingLayer
 from sglang.srt.layers.utils.common import get_layer_id
 from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
+from sglang.srt.models.utils import WeightsMapper
 from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
     general_mm_embed_routine,
@@ -63,6 +64,17 @@ class MiniMaxM3SparseForConditionalGeneration(nn.Module):
     checkpoint that omits ``sparse_attention_config`` will produce a pure-dense
     model.
     """
+
+    # Fused projections, propagated to the quant config so per-layer algo resolution can unfuse them.
+    packed_modules_mapping = {
+        "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+        "gate_up_proj": ["gate_proj", "up_proj"],
+        "index_qkv_proj": ["index_q_proj", "index_k_proj", "index_v_proj"],
+    }
+    # ModelOpt mixed tags experts "block_sparse_moe"; this model uses "mlp" — remap so FusedMoE prefixes resolve.
+    hf_to_sglang_mapper = WeightsMapper(
+        orig_to_new_substr={"block_sparse_moe": "mlp"}
+    )
 
     def __init__(
         self,

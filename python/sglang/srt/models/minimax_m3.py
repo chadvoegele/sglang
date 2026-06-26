@@ -50,6 +50,7 @@ from sglang.srt.layers.dp_attention import (
     is_dp_attention_enabled,
 )
 from sglang.srt.layers.layernorm import GemmaRMSNorm, RMSNorm
+from sglang.srt.models.utils import WeightsMapper
 from sglang.srt.layers.linear import (
     MergedColumnParallelLinear,
     QKVParallelLinear,
@@ -60,7 +61,7 @@ from sglang.srt.layers.logits_processor import LogitsProcessor
 from sglang.srt.layers.moe.ep_moe.layer import get_moe_impl_class
 from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
 from sglang.srt.layers.moe.topk import TopK
-from sglang.srt.layers.moe.utils import get_moe_a2a_backend
+from sglang.srt.layers.moe.utils import RoutingMethodType, get_moe_a2a_backend
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.layers.rotary_embedding import get_rope
@@ -355,9 +356,12 @@ class MiniMaxM3MoE(nn.Module):
             activation="silu",
             is_gated=True,
             gemm1_alpha=config.swiglu_alpha,
+            gemm1_beta=getattr(config, "swiglu_beta", 1.0),
             gemm1_clamp_limit=config.swiglu_limit,
             prefix=add_prefix("experts", prefix),
-            interleaved=False,
+            gate_up_interleaved=False,
+            # M3's sigmoid+bias router; without this the TRTLLM MoE defaults to softmax routing and picks wrong experts.
+            routing_method_type=RoutingMethodType.MiniMax2,
         )
         # use sigmoid_topk, instead of grouped_topk
         self.topk = TopK(
@@ -1599,6 +1603,17 @@ class MiniMaxM3SparseForCausalLM(nn.Module):
     ``MiniMaxM3DecoderLayer`` and ``MiniMaxHybridAttnBackend``). A checkpoint
     that omits ``sparse_attention_config`` will produce a pure-dense model.
     """
+
+    # Fused projections, propagated to the quant config so per-layer algo resolution can unfuse them.
+    packed_modules_mapping = {
+        "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+        "gate_up_proj": ["gate_proj", "up_proj"],
+        "index_qkv_proj": ["index_q_proj", "index_k_proj", "index_v_proj"],
+    }
+    # ModelOpt mixed tags experts "block_sparse_moe"; this model uses "mlp" — remap so FusedMoE prefixes resolve.
+    hf_to_sglang_mapper = WeightsMapper(
+        orig_to_new_substr={"block_sparse_moe": "mlp"}
+    )
 
     def __init__(
         self,
