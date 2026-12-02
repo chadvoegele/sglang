@@ -1975,16 +1975,27 @@ def _get_fp4_moe_output_buffer(
         return torch.empty(num_tokens, hidden_size, dtype=dtype, device=device)
 
 
+@dataclass
+class FlashInferTrtllmRouteRows:
+    """Unweighted expert-major GEMM2 rows and the token/top-k to row map."""
+
+    rows: torch.Tensor
+    # [tokens, top_k], -1 if the route was not executed on this rank.
+    route_index: torch.Tensor
+
+
 def fused_experts_none_to_flashinfer_trtllm_fp4(
     dispatch_output: StandardDispatchOutput,
     quant_info: FlashInferTrtllmFp4MoeQuantInfo,
     runner_config: MoeRunnerConfig,
     use_routed_topk: bool = False,
-) -> StandardCombineInput:
+    *,
+    return_route_rows: bool = False,
+) -> StandardCombineInput | FlashInferTrtllmRouteRows:
     """FlashInfer TRTLLM FP4 MoE forward pass.
 
-    This function handles the FP4 TRTLLM MoE path that was previously in
-    ModelOptNvFp4FusedMoEMethod.apply.
+    With return_route_rows, the caller owns route transforms, weighting and
+    reduction. This result is not a dispatcher combine input.
     """
     from flashinfer.fused_moe import (
         trtllm_fp4_block_scale_moe,
@@ -2016,6 +2027,22 @@ def fused_experts_none_to_flashinfer_trtllm_fp4(
         )
         hidden_pad = quant_info.padded_hidden_size - unpadded_hidden_size
         hidden_states = torch.nn.functional.pad(hidden_states, (0, hidden_pad))
+    if return_route_rows and (
+        runner_config.activation != "relu2"
+        or runner_config.is_gated
+        or runner_config.apply_router_weight_on_input
+        or hidden_pad != 0
+        or unpadded_hidden_size % trtllm_nvfp4_hidden_alignment(False, False)
+        or hidden_states.dtype != torch.bfloat16
+        or quant_info.use_per_token_activation
+        or hidden_states_scale is not None
+        or not TopKOutputChecker.format_is_standard(topk_output)
+    ):
+        raise ValueError(
+            "NVFP4 route rows require aligned BF16 inputs, static activation "
+            "scales and preselected, non-gated ReLU2 routing without "
+            "input-side router weighting"
+        )
     if hidden_states_scale is not None:
         # NVFP4 dispatch (flashinfer a2a): inputs are already FP4-quantized by
         # the dispatcher, so pass them through unchanged.
@@ -2066,7 +2093,9 @@ def fused_experts_none_to_flashinfer_trtllm_fp4(
         use_routed_topk = True
 
     # Deferred outputs keep the padded width, so padded weights always finalize.
-    defer_finalize = _deferred_finalize_enabled.get() and hidden_pad == 0
+    defer_finalize = return_route_rows or (
+        _deferred_finalize_enabled.get() and hidden_pad == 0
+    )
     if defer_finalize:
         valid_deferred_input = (
             use_routed_topk
@@ -2159,6 +2188,19 @@ def fused_experts_none_to_flashinfer_trtllm_fp4(
         )
         moe_kwargs["output"] = symm_output
         result = trtllm_fp4_block_scale_routed_moe(**moe_kwargs)
+        if return_route_rows:
+            deferred = _make_deferred_finalize_output(
+                result, top_k=_routing_top_k(routing)
+            )
+            if deferred.gemm2_out.shape[-1] != unpadded_hidden_size:
+                raise RuntimeError("Unexpected hidden width in NVFP4 GEMM2 rows")
+            route_index = deferred.expanded_idx_to_permuted_idx.view(-1)[
+                : num_tokens * deferred.top_k
+            ].view(num_tokens, deferred.top_k)
+            return FlashInferTrtllmRouteRows(
+                rows=deferred.gemm2_out.view(-1, unpadded_hidden_size),
+                route_index=route_index,
+            )
         if defer_finalize:
             result = _make_deferred_finalize_output(
                 result,
